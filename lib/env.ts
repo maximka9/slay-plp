@@ -1,8 +1,9 @@
 import { env } from "cloudflare:workers";
+import { clipMaxBytes, MiB } from "@/lib/media-limits";
 
 export interface Bindings {
   DB: D1Database;
-  MEDIA: R2Bucket;
+  MEDIA: KVNamespace;
   APP_ORIGIN?: string;
   DISCORD_CLIENT_ID?: string;
   DISCORD_CLIENT_SECRET?: string;
@@ -19,8 +20,9 @@ export function isAdminDiscord(id: string) {
   return (platform().ADMIN_DISCORD_IDS ?? "").split(/[\s,]+/).includes(id);
 }
 export function maxClipBytes() {
-  const size = Number(platform().MAX_CLIP_SIZE_MB ?? 50);
-  return Math.min(95, Math.max(1, Number.isFinite(size) ? size : 50)) * 1024 ** 2;
+  const raw = platform().MAX_CLIP_SIZE_MB;
+  const size = Number(raw);
+  return Number.isInteger(size) && size > 0 ? Math.min(size * MiB, clipMaxBytes) : clipMaxBytes;
 }
 export function appOrigin(request: Request) {
   const configured = platform().APP_ORIGIN;

@@ -8,12 +8,12 @@ vi.mock("cloudflare:workers",()=>binding);
 
 const app="http://localhost:3179",oid="100000000000000001",adminId="100000000000000099";
 const voter="11111111-1111-4111-8111-111111111111",candidate="22222222-2222-4222-8222-222222222222";
-const worker=new Miniflare({modules:true,script:"export default { fetch(){return new Response('test')} }",compatibilityDate:"2026-06-03",d1Databases:["DB"],r2Buckets:["MEDIA"]});
+const worker=new Miniflare({modules:true,script:"export default { fetch(){return new Response('test')} }",compatibilityDate:"2026-06-03",d1Databases:["DB"],kvNamespaces:["MEDIA"]});
 let db:D1Database;
 const run=(statement:string,...params:unknown[])=>db.prepare(statement).bind(...params).run();
 beforeAll(async()=>{
   db=await worker.getD1Database("DB") as unknown as D1Database;
-  const media=await worker.getR2Bucket("MEDIA") as unknown as R2Bucket;
+  const media=await worker.getKVNamespace("MEDIA") as unknown as KVNamespace;
   Object.assign(binding.env,{DB:db,MEDIA:media,APP_ORIGIN:app,DISCORD_CLIENT_ID:oid,DISCORD_CLIENT_SECRET:"test-only",ADMIN_DISCORD_IDS:adminId});
   const schema=readFileSync(new URL("../d1/migrations/0001_election.sql",import.meta.url),"utf8");
   await db.batch(schema.trim().split(/(?<=;)\s*\n(?=CREATE |INSERT )/).map(s=>db.prepare(s)));
@@ -145,23 +145,35 @@ it("rolls back invalid ballots, serializes duplicate submissions and preserves p
   expect((await submit([])).status).toBe(401);
 });
 
-it("serves private R2 ranges and protects referenced files from cleanup",async()=>{
+it("rejects images and videos larger than the server upload limits",async()=>{
+  const {avatar,uploadClip}=await import("@/lib/storage");
+  const {clipMaxBytes,imageMaxBytes}=await import("@/lib/media-limits");
+  const file=new File([new Uint8Array(imageMaxBytes+1)],"avatar.png",{type:"image/png"});
+  await expect(avatar(file)).rejects.toMatchObject({status:413});
+  const req=request("/api/admin/storage/clip-upload","",{method:"PUT",headers:{
+    "Content-Type":"video/mp4","Content-Length":String(clipMaxBytes+1),
+  }});
+  await expect(uploadClip(req,"slay-king",adminId,clipMaxBytes)).rejects.toMatchObject({
+    status:413,message:expect.stringContaining("Сожмите файл или используйте внешний видеохостинг"),
+  });
+});
+
+it("reads private KV metadata and protects referenced files from cleanup",async()=>{
   const {cleanupStorage,serveObject}=await import("@/lib/storage");
   const media=binding.env.MEDIA;
   const key="avatars/test.png";
-  await media.put(key,"0123456789",{httpMetadata:{contentType:"image/png"}});
+  await media.put(key,"0123456789",{metadata:{contentType:"image/png",size:10}});
   await run("INSERT INTO storage_cleanup(object_key,not_before) VALUES(?,unixepoch()+900)",key);
   await run("UPDATE participants SET avatar_object_key=? WHERE id=?",key,voter);
   await run("INSERT INTO storage_cleanup(object_key) VALUES(?)",key);
   expect((await cleanupStorage()).removed).toBe(0);
-  const response=await serveObject(request("/api/media","",{headers:{Range:"bytes=3-5"}}),key);
-  expect(response.status).toBe(206);
-  expect(response.headers.get("content-range")).toBe("bytes 3-5/10");
-  expect(await response.text()).toBe("345");
-  expect((await serveObject(request("/api/media","",{headers:{Range:"bytes=99-"}}),key)).status).toBe(416);
+  const response=await serveObject(request("/api/media"),key);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("content-length")).toBe("10");
+  expect(await response.text()).toBe("0123456789");
   await run("UPDATE participants SET avatar_object_key=NULL WHERE id=?",voter);
   expect((await cleanupStorage()).removed).toBe(1);
-  expect(await media.head(key)).toBeNull();
+  expect(await media.get(key)).toBeNull();
 });
 it("serializes closure, candidate changes, deactivation and reset with ballot transactions",async()=>{
   const roster=()=>run("DELETE FROM nomination_candidates WHERE nomination_id='slay-king' AND participant_id=?",candidate);

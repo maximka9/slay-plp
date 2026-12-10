@@ -1,30 +1,33 @@
 # SLAY PLP AWARDS 2026
 
-Закрытая премия на React и Next.js App Router. Vinext собирает существующие страницы и Route Handlers для Cloudflare Workers. D1 хранит бюллетени, список допуска и сессии, приватный R2 хранит аватары и клипы. Участники и администраторы входят через Discord OAuth 2.0.
+Закрытая премия на React и Next.js App Router. Vinext собирает страницы и Route Handlers для Cloudflare Workers. D1 хранит бюллетени, список допуска и сессии. Workers KV хранит аватары, превью и небольшие клипы. Участники и администраторы входят через Discord OAuth 2.0.
 
 ## Локальный запуск
 
-Нужны Node.js 24 и npm. Для полной браузерной приёмки нужен FFmpeg с libx264. Docker не используется.
+На Windows установите Git, Node.js 24 LTS и npm. Для браузерной приёмки установите FFmpeg с libx264 и добавьте его в PATH. Команды ниже рассчитаны на PowerShell.
 
-```bash
-npm ci
-npm run db:local
-npm run dev
+```powershell
+git clone https://github.com/maximka9/slay-plp.git
+Set-Location slay-plp
+npm.cmd ci
+npm.cmd run db:local
+Copy-Item .dev.vars.example .dev.vars
+npm.cmd run dev
 ```
 
-Сайт откроется на `http://localhost:3179`, админ-панель на `/admin`. Для настоящего локального OAuth скопируйте `.dev.vars.example` в `.dev.vars`, заполните параметры и перезапустите сервер. Production-режим локально запускается через `npm run build` и `npm run preview`. При необходимости передайте Wrangler `--env-file .dev.vars`.
+Сайт откроется на `http://localhost:3179`, админ-панель на `/admin`. Для локального OAuth заполните параметры Discord в `.dev.vars` и перезапустите сервер. Для локального запуска production-сборки выполните `npm.cmd run build` и `npm.cmd run preview -- --env-file .dev.vars`. Локальные D1 и KV работают без облачных идентификаторов.
 
-```bash
-npm run lint
-npm run typecheck
-npm test
-npm run build
-npm audit
-npx playwright install chromium
-npm run e2e:integration
+```powershell
+npm.cmd run lint
+npm.cmd run typecheck
+npm.cmd test
+npm.cmd run build
+npm.cmd audit
+npx.cmd playwright install chromium
+npm.cmd run e2e:integration
 ```
 
-Браузерный сценарий запускает сборку в изолированном Miniflare с тестовыми D1 и R2. OAuth-запросы к Discord перехватываются на уровне тестового рантайма. Приложение не содержит маршрута для подмены входа.
+Браузерный сценарий запускает сборку в изолированном Miniflare с тестовыми D1 и KV. Тестовый рантайм имитирует ответы Discord OAuth.
 
 ## Discord
 
@@ -37,26 +40,29 @@ npm run e2e:integration
 
 ## Cloudflare и развёртывание
 
-```bash
-npx wrangler login
-npx wrangler d1 create slay-plp-db
-npx wrangler r2 bucket create slay-plp-media
+Используйте тариф Workers Free. Для этой конфигурации достаточно Workers, D1 и Workers KV на бесплатном тарифе.
+
+```powershell
+npx.cmd wrangler login
+npx.cmd wrangler d1 create slay-plp-db
+npx.cmd wrangler kv namespace create slay-plp-media
 ```
 
-Скопируйте выданный `database_id` в блок DB в `wrangler.jsonc`. Исходная конфигурация оставляет это поле пустым для локальной работы. Проверьте имена ресурсов и отключённый публичный доступ к R2. Активация R2 может потребовать настройки биллинга. Рабочий домен заранее задайте в Discord Redirect URL. Если нужен `workers.dev`, проверьте поддомен аккаунта в Cloudflare.
+В `wrangler.jsonc` добавьте выданный `database_id` в запись `d1_databases` с binding `DB`. В записи `kv_namespaces` рядом с `"binding": "MEDIA"` добавьте `"id": "<ID namespace slay-plp-media>"`. Для сайта на `workers.dev` настройте поддомен аккаунта Cloudflare и добавьте точный URL обратного вызова в Discord.
 
-```bash
-npm run db:remote
-npm run build
-npm run deploy
-npx wrangler secret put APP_ORIGIN
-npx wrangler secret put DISCORD_CLIENT_ID
-npx wrangler secret put DISCORD_CLIENT_SECRET
-npx wrangler secret put DISCORD_REDIRECT_URI
-npx wrangler secret put ADMIN_DISCORD_IDS
+```powershell
+npm.cmd run db:remote
+npm.cmd run build
+npm.cmd run deploy -- --dry-run
+npm.cmd run deploy
+npx.cmd wrangler secret put APP_ORIGIN
+npx.cmd wrangler secret put DISCORD_CLIENT_ID
+npx.cmd wrangler secret put DISCORD_CLIENT_SECRET
+npx.cmd wrangler secret put DISCORD_REDIRECT_URI
+npx.cmd wrangler secret put ADMIN_DISCORD_IDS
 ```
 
-По необходимости добавьте через `wrangler secret put` параметры сервера, роли и `MAX_CLIP_SIZE_MB`. Для автоматизации можно связать ветку `main` с Workers Builds и настроить сборку `npm run build`, тесты и команду `npm run deploy` в одном механизме. Рабочий D1 ID укажите в конфигурации для выбранного окружения. В репозитории настроены проверки GitHub Actions. Рабочие учётные данные и автоматический production-деплой не активированы.
+В `APP_ORIGIN` укажите только HTTPS-адрес сайта, а в `DISCORD_REDIRECT_URI` добавьте к нему `/api/auth/discord/callback`. При необходимости задайте `DISCORD_GUILD_ID`, `DISCORD_REQUIRED_ROLE_ID` или уменьшите `MAX_CLIP_SIZE_MB` до целого числа от 1 до 10 той же командой `npx.cmd wrangler secret put`, указав имя параметра.
 
 ## Голосование и файлы
 
@@ -64,13 +70,15 @@ npx wrangler secret put ADMIN_DISCORD_IDS
 
 Заполните кандидатов отдельно по номинациям, затем откройте голосование. Бюллетень сохраняется атомарно в D1. Закройте голосование, проверьте итоги и опубликуйте их перед церемонией. Сброс после подтверждения словом «СБРОС» удаляет голоса и снимок публикации.
 
-Аватары до 4 МиБ проверяются по формату и сигнатуре. Видео MP4 и WebM до 50 МиБ по умолчанию потоково пишется в R2 через Worker. Для закрытых объектов каждый запрос проверяет активную сессию. Видео отдаётся потоково с Range. Ретрансляция через тот же домен не требует публичного R2 или CORS. Старые и брошенные объекты удаляются кнопкой «Очистить хранилище». Снимки защищают используемые аватары до сброса.
+Аватары и превью клипов принимают JPG, PNG и WebP до 4 МиБ. MP4 и WebM принимаются до 10 МиБ. Для более крупных видео сожмите файл или приложите ссылку YouTube, YouTube Shorts, Vimeo либо прямую HTTPS-ссылку на MP4 или WebM. Каждый запрос к закрытому файлу проверяет сессию и ссылку на файл в D1. Старые и брошенные объекты удаляются кнопкой «Очистить хранилище». Снимок публикации защищает использованные аватары до сброса.
 
-Лимиты Free учитываются отдельно для Workers, D1 и R2. Workers Free даёт до 100 000 вызовов в день и 10 мс CPU на вызов. D1 Free включает 5 млн чтений и 100 тыс. записей строк в сутки, до 500 МБ на БД. R2 Standard включает 10 ГБ-месяцев, 1 млн операций класса A и 10 млн класса B в месяц. Максимум загрузки приложения ограничен 95 МиБ при лимите входного тела Free 100 МБ. Производительность и фактическое потребление проверьте в Cloudflare Analytics после развёртывания. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/) · [D1 limits](https://developers.cloudflare.com/d1/platform/limits/) · [R2 pricing](https://developers.cloudflare.com/r2/pricing/)
+KV читает значение с начала. Для запроса Range Worker пропускает предшествующие байты, отдаёт нужный диапазон и закрывает поток. Перемотка к концу файла может потребовать прочитать почти всё значение. В память Worker не загружается весь видеофайл. Новые файлы получают неизменяемые ключи и могут появляться в других регионах с задержкой около минуты. Если только что загруженный файл недоступен, подождите и обновите страницу. [Чтение KV](https://developers.cloudflare.com/kv/api/read-key-value-pairs/) · [Запись KV](https://developers.cloudflare.com/kv/api/write-key-value-pairs/)
+
+Workers Free допускает до 100 000 запросов в сутки, 10 мс CPU на запрос и 128 МБ памяти на изолят. У KV Free общий предел 1 ГБ, 100 000 чтений, 1 000 записей, 1 000 удалений и 1 000 операций списка в сутки. Cloudflare применяет квоты тарифа. Проверяйте занятый объём перед массовой загрузкой и замеряйте CPU и воспроизведение на рабочем домене. [Лимиты Workers](https://developers.cloudflare.com/workers/platform/limits/) · [Лимиты KV](https://developers.cloudflare.com/kv/platform/limits/) · [Квоты KV](https://developers.cloudflare.com/kv/platform/pricing/)
 
 ## Резервные копии и ручная проверка
 
-Экспорт администратора содержит отчёт. Для полного восстановления отдельно храните D1, байты объектов R2 с оригинальными ключами и секреты Cloudflare в менеджере секретов. Остановите изменения до согласованной копии. Используйте `npx wrangler d1 export slay-plp-db --remote --output private-backup.sql` и S3-совместимый клиент для полного скачивания приватного R2. Сначала восстановите материалы в отдельные D1 и R2, примените SQL через `wrangler d1 execute` и заново внесите секреты. Сравните счётчики и проверьте файлы, права и состояние голосования до смены bindings. [Резервирование D1](https://developers.cloudflare.com/d1/reference/time-travel/) · [R2 S3 API](https://developers.cloudflare.com/r2/api/s3/)
+Экспорт администратора содержит отчёт. Для полного восстановления отдельно храните экспорт D1, значения KV с ключами и метаданными, а также секреты в менеджере секретов. Остановите изменения до согласованной копии. Используйте `npx.cmd wrangler d1 export slay-plp-db --remote --output private-backup.sql` и KV API для скачивания ключей, метаданных и бинарных значений. Сначала восстановите данные в отдельные D1 и KV, затем проверьте доступ к файлам и состояние голосования. [Резервирование D1](https://developers.cloudflare.com/d1/reference/time-travel/) · [KV API](https://developers.cloudflare.com/api/resources/kv/)
 
 Перед запуском войдите с настоящими Discord-аккаунтами администратора, допущенного участника и постороннего. Проверьте отказ, выход, деактивацию, отправку одного тестового бюллетеня, публикацию, аватары и перемотку MP4 в рабочем домене. Для пробного сброса используйте отдельное тестовое окружение.
 

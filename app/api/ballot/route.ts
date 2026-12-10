@@ -16,10 +16,11 @@ export async function GET(request:Request) {
     const ballot=await Promise.all(nominations.results.map(async n=>({
       ...n,candidates:(candidates.results as unknown as (Participant & {nomination_id:string})[]).filter(c=>c.nomination_id===n.id)
         .map(c=>({id:c.id,name:c.display_name,avatarUrl:avatarUrl(c)})),
-      clips:await Promise.all(clips.results.filter(c=>c.nomination_id===n.id).map(async c=>({
-        id:c.id,title:c.title,description:c.description,
-        media:c.object_key?{kind:"upload",url:`/api/clips/${c.id}`,preview:c.thumbnail_object_key?`/api/media?object=${encodeURIComponent(String(c.thumbnail_object_key))}`:null}:await clipPresentation(c.external_url as string|null),
-      }))),
+      clips:await Promise.all(clips.results.filter(c=>c.nomination_id===n.id).map(async c=>{
+        const media=c.object_key?{kind:"upload",url:`/api/clips/${c.id}`,preview:null}:await clipPresentation(c.external_url as string|null);
+        const preview=c.thumbnail_object_key?`/api/media?object=${encodeURIComponent(String(c.thumbnail_object_key))}`:media?.preview;
+        return {id:c.id,title:c.title,description:c.description,media:media?{...media,preview}:null};
+      })),
     })));
     return Response.json({participant:participantView(p),hasVoted:!!s.voted,votingStatus:effectiveStatus(s),nominations:ballot},{headers:privateHeaders});
   } catch(error) { return jsonError(error); }

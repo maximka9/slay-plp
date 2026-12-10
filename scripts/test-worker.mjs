@@ -25,11 +25,11 @@ const mf=new Miniflare({
   compatibilityDate:"2026-06-03",compatibilityFlags:["nodejs_compat"],
   host:"127.0.0.1",port:3179,outboundService:outbound,
   assets:{directory:"dist/client",binding:"ASSETS",routerConfig:{invoke_user_worker_ahead_of_assets:false,has_user_worker:true},assetConfig:{html_handling:"none"}},
-  d1Databases:{DB:"acceptance-d1"},r2Buckets:{MEDIA:"acceptance-r2"},
+  d1Databases:{DB:"acceptance-d1"},kvNamespaces:{MEDIA:"acceptance-kv"},
   bindings:{APP_ORIGIN:origin,DISCORD_CLIENT_ID:"100000000000000000",DISCORD_CLIENT_SECRET:"test-only-in-memory",ADMIN_DISCORD_IDS:ids.admin},
 });
 const db=await mf.getD1Database("DB");
-const schema=readFileSync("d1/migrations/0001_election.sql","utf8");
+const schema=globSync("d1/migrations/*.sql").sort().map(path=>readFileSync(path,"utf8")).join("\n");
 const { execFileSync }=await import("node:child_process");
 const { mkdtempSync,rmSync }=await import("node:fs");
 const { tmpdir }=await import("node:os");
