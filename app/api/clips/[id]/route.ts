@@ -12,7 +12,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     const clip = await db.from("clips").select("storage_path,nominations!inner(active)").eq("id", id).eq("nominations.active", true).maybeSingle();
     if (clip.error) throw clip.error;
     if (!clip.data?.storage_path) throw new HttpError(404, "Клип недоступен");
-    const { data, error } = await db.storage.from("clips").createSignedUrl(clip.data.storage_path, 3600);
+    const { data, error } = await db.storage.from("clips").createSignedUrl(clip.data.storage_path, 900);
     if (error) throw error;
     return NextResponse.json({ url: data.signedUrl }, { headers: privateHeaders });
   } catch (error) { return jsonError(error); }

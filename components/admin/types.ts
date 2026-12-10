@@ -8,6 +8,7 @@ export type Participant = {
   avatar_url?: string | null;
   avatarUrl?: string | null;
   active?: boolean;
+  hasVoted?: boolean;
   createdAt?: string;
   accessKeyCount?: number;
   keyCount?: number;

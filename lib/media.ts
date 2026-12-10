@@ -1,13 +1,13 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 
-export async function signedStorageUrl(bucket: "avatars" | "clips", path: string | null, expiresIn = 3600) {
+export async function signedStorageUrl(bucket: "avatars" | "clips", path: string | null, expiresIn = 900) {
   if (!path) return null;
   const { data, error } = await createAdminClient().storage.from(bucket).createSignedUrl(path, expiresIn);
   if (error) return null;
   return data.signedUrl;
 }
 
-export async function signedStorageUrls(bucket: "avatars" | "clips", paths: Array<string | null>, expiresIn = 3600) {
+export async function signedStorageUrls(bucket: "avatars" | "clips", paths: Array<string | null>, expiresIn = 900) {
   const unique = [...new Set(paths.filter((path): path is string => Boolean(path)))];
   if (!unique.length) return new Map<string, string>();
   const { data, error } = await createAdminClient().storage.from(bucket).createSignedUrls(unique, expiresIn);

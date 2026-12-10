@@ -2,6 +2,8 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { HttpError } from "@/lib/http";
 import { maxClipBytes } from "@/lib/env";
 
+export { retryStorageCleanup as retryClipCleanup } from "@/lib/storage-cleanup";
+
 export async function inspectClip(path: string) {
   const storage = createAdminClient().storage.from("clips");
   const { data: info, error } = await storage.info(path);
@@ -29,24 +31,4 @@ export async function inspectClip(path: string) {
   if (mp4 ? format.slice(4, 8) !== "ftyp" : !(header[0] === 0x1a && header[1] === 0x45 && header[2] === 0xdf && header[3] === 0xa3 && format.includes("webm"))) {
     throw new HttpError(400, "Файл не распознан как MP4 или WebM");
   }
-}
-
-export async function cleanupClips() {
-  const db = createAdminClient();
-  const pending = await db.from("storage_cleanup").select("path").eq("bucket", "clips").lte("not_before", new Date().toISOString()).limit(50);
-  if (pending.error) throw pending.error;
-  for (const { path } of pending.data) {
-    const used = await db.from("clips").select("id").eq("storage_path", path).limit(1);
-    if (used.error) throw used.error;
-    if (!used.data.length) {
-      const removed = await db.storage.from("clips").remove([path]);
-      if (removed.error) throw removed.error;
-    }
-    const cleared = await db.from("storage_cleanup").delete().eq("bucket", "clips").eq("path", path);
-    if (cleared.error) throw cleared.error;
-  }
-}
-
-export async function retryClipCleanup() {
-  try { await cleanupClips(); } catch { console.error("Clip cleanup will be retried"); }
 }

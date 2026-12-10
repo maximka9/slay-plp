@@ -25,6 +25,7 @@ beforeAll(async () => {
   await db.exec(migration("202612090001_initial.sql").replace("create extension if not exists pgcrypto;", ""));
   await db.exec(migration("202612090002_integrity.sql"));
 }, 30_000);
+
 afterAll(async () => { await db.close(); });
 
 it("preserves ballots and verifies atomic key and election operations in PostgreSQL", async () => {
@@ -77,4 +78,33 @@ it("preserves ballots and verifies atomic key and election operations in Postgre
   expect(result).toEqual((await snapshot(false)).results.find(r => r.id === nomination));
   await db.exec("select public.admin_change_voting('reset')");
   expect((await snapshot(false)).submittedBallots).toBe(0);
+}, 30_000);
+
+it("freezes closed candidates and published names and avatars until reset", async () => {
+  await db.exec(migration("202612090003_acceptance.sql"));
+  const reserve = (path: string) => db.query(
+    "insert into public.storage_cleanup(bucket,path,not_before,upload_pending) values('avatars',$1,now()+interval '15 minutes',true)", [path],
+  );
+  await reserve("original.png");
+  await db.query("update public.participants set avatar_path='original.png', active=true where id=$1", [id(2)]);
+  await db.exec("select public.admin_change_voting('open'); select public.admin_change_voting('close');");
+  await expect(candidates(2, 6)).rejects.toThrow("CANDIDATES_FROZEN");
+  await expect(db.exec("select public.admin_change_voting('open')")).rejects.toThrow("VOTING_ALREADY_CLOSED");
+  await db.exec("select public.admin_change_voting('publish')");
+  const original = (await snapshot(true)).results;
+  expect(original.find(r => r.id === nomination)?.candidates).toContainEqual(expect.objectContaining({ name: "Person 2", avatar_path: "original.png" }));
+  await reserve("replacement.png");
+  await db.query("update public.participants set name='Renamed',avatar_path='replacement.png',active=false where id=$1", [id(2)]);
+  expect((await snapshot(true)).results).toEqual(original);
+  expect((await snapshot(false)).results).toEqual(original);
+  const exportResult = await db.query<{ value: { election: Snapshot } }>("select public.export_election() value");
+  expect(exportResult.rows[0].value.election.results).toEqual(original);
+  const claim = (n: number) => db.query<{ path: string }>("select * from public.claim_storage_cleanup($1)", [id(n)]);
+  expect((await claim(90)).rows).toEqual([]);
+  await db.exec("select public.admin_change_voting('reset')");
+  expect(await snapshot(true)).toEqual({ locked: true });
+  expect((await claim(90)).rows).toEqual([{ bucket: "avatars", path: "original.png" }]);
+  expect((await claim(91)).rows).toEqual([]);
+  await expect(db.query("update public.participants set avatar_path='original.png' where id=$1", [id(2)])).rejects.toThrow("AVATAR_UPLOAD_EXPIRED");
+  await candidates(6);
 }, 30_000);

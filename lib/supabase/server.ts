@@ -6,6 +6,7 @@ export async function createAuthClient() {
   const store = await cookies();
   const env = publicEnv();
   return createServerClient(env.url, env.key, {
+    cookieOptions: { secure: process.env.NODE_ENV === "production", sameSite: "lax" },
     cookies: {
       getAll: () => store.getAll(),
       setAll: (items) => {
