@@ -40,13 +40,10 @@ from public.settings where id and voting_status='published';
 create function public.freeze_election() returns trigger
 language plpgsql security definer set search_path=public as $$
 begin
-  if new.voting_status='open' and old.voting_status='closed' then
-    raise exception 'VOTING_ALREADY_CLOSED';
-  end if;
   if new.voting_status = 'published' and old.voting_status <> 'published' then
     insert into public.published_election(results) values(public.election_live_snapshot(false)->'results');
   elsif new.voting_status = 'preparation' and old.voting_status = 'published' then
-    delete from public.published_election;
+    delete from public.published_election where id;
   end if;
   return new;
 end;
@@ -126,4 +123,34 @@ revoke all on function public.claim_storage_cleanup(uuid) from public,anon,authe
 grant execute on function public.claim_storage_cleanup(uuid) to service_role;
 
 update storage.buckets set file_size_limit=4194304 where id='avatars';
+create or replace function public.admin_change_voting(p_action text, p_ends_at timestamptz default null)
+returns public.voting_status language plpgsql security definer set search_path = public as $$
+declare v_current public.voting_status; v_next public.voting_status;
+begin
+  perform pg_advisory_xact_lock(2026, 1);
+  select voting_status into v_current from public.settings where id = true for update;
+  case p_action
+    when 'open' then
+      if v_current = 'published' then raise exception 'RESULTS_ALREADY_PUBLISHED'; end if;
+      if v_current = 'closed' then raise exception 'VOTING_ALREADY_CLOSED'; end if;
+      v_next := 'open';
+      update public.settings set voting_status = v_next, voting_ends_at = coalesce(p_ends_at,voting_ends_at), results_published_at = null where id = true;
+    when 'close' then
+      if v_current <> 'open' then raise exception 'VOTING_NOT_OPEN'; end if;
+      v_next := 'closed'; update public.settings set voting_status = v_next where id = true;
+    when 'publish' then
+      if v_current <> 'closed' then raise exception 'VOTING_NOT_CLOSED'; end if;
+      v_next := 'published'; update public.settings set voting_status = v_next, results_published_at = now() where id = true;
+    when 'set_deadline' then
+      if v_current = 'published' then raise exception 'RESULTS_ALREADY_PUBLISHED'; end if;
+      v_next := v_current; update public.settings set voting_ends_at = p_ends_at where id = true;
+    when 'reset' then
+      delete from public.ballots where id is not null;
+      v_next := 'preparation'; update public.settings set voting_status = v_next, results_published_at = null, voting_ends_at = null where id = true;
+    else raise exception 'INVALID_ACTION';
+  end case;
+  return v_next;
+end;
+$$;
+
 commit;
