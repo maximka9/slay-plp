@@ -13,7 +13,12 @@ export async function inspectClip(path: string) {
   if (info.contentType !== (mp4 ? "video/mp4" : "video/webm")) throw new HttpError(400, "Тип видео не соответствует файлу");
   const signed = await storage.createSignedUrl(path, 60);
   if (signed.error) throw signed.error;
-  const response = await fetch(signed.data.signedUrl, { headers: { Range: "bytes=0-63" }, redirect: "error", cache: "no-store" });
+  const response = await fetch(signed.data.signedUrl, {
+    headers: { Range: "bytes=0-63" },
+    redirect: "error",
+    cache: "no-store",
+    signal: AbortSignal.timeout(8_000),
+  });
   if (!response.ok || !response.body) throw new HttpError(400, "Не удалось проверить видео");
   const reader = response.body.getReader();
   const header = new Uint8Array(64);
@@ -26,7 +31,10 @@ export async function inspectClip(path: string) {
       header.set(bytes, length);
       length += bytes.length;
     }
-  } finally { await reader.cancel(); }
+  } finally {
+    // Cancel a partial read without waiting on the other branch of a cloned fetch stream.
+    void reader.cancel().catch(() => undefined);
+  }
   const format = new TextDecoder().decode(header);
   if (mp4 ? format.slice(4, 8) !== "ftyp" : !(header[0] === 0x1a && header[1] === 0x45 && header[2] === 0xdf && header[3] === 0xa3 && format.includes("webm"))) {
     throw new HttpError(400, "Файл не распознан как MP4 или WebM");
