@@ -1,21 +1,65 @@
 'use client';
-import { useState } from 'react';
-import { Play, X } from 'lucide-react';
+/* eslint-disable @next/next/no-img-element */
+import { useEffect, useRef, useState } from 'react';
+import { Film, Play, X } from 'lucide-react';
 
-export type Clip = { id: string; title: string; description?: string | null; url?: string | null; embedUrl?: string | null };
+export type Clip = { id: string; title: string; description?: string | null; media?: { kind: 'embed' | 'video' | 'link' | 'upload'; url: string; preview?: string | null } | null };
 
 export function ClipPlayer({ clip }: { clip: Clip }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const video = useRef<HTMLVideoElement>(null);
+  const position = useRef(0);
+  const retried = useRef(false);
   const [open, setOpen] = useState(false);
-  const target = clip.embedUrl || clip.url;
-  if (!target) return null;
-  return <>
-    <button className="clip-link" type="button" onClick={() => setOpen(true)} aria-label={`Открыть клип: ${clip.title}`}><Play size={13} aria-hidden="true" />{clip.title}</button>
-    {open && <div role="dialog" aria-modal="true" aria-label={clip.title} onClick={(event) => { if (event.target === event.currentTarget) setOpen(false); }} style={{ position: 'fixed', inset: 0, zIndex: 50, display: 'grid', placeItems: 'center', padding: 18, background: 'rgba(0,0,0,.82)' }}>
-      <div className="surface" style={{ width: 'min(900px, 100%)', padding: 15 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, marginBottom: 10, alignItems: 'center' }}><strong style={{ color: 'var(--foam)', fontSize: 14 }}>{clip.title}</strong><button className="btn btn-quiet" type="button" onClick={() => setOpen(false)} aria-label="Закрыть клип"><X size={18} /></button></div>
-        {clip.embedUrl ? <div style={{ aspectRatio: '16 / 9' }}><iframe title={clip.title} src={clip.embedUrl} style={{ width: '100%', height: '100%', border: 0, borderRadius: 4 }} allow="fullscreen; encrypted-media" /></div> : <video controls preload="metadata" src={clip.url ?? undefined} style={{ width: '100%', maxHeight: '70vh', display: 'block' }} />}
-        {clip.description && <p className="muted" style={{ margin: '10px 0 0', fontSize: 12 }}>{clip.description}</p>}
-      </div>
-    </div>}
-  </>;
+  const [preview, setPreview] = useState('');
+  const [url, setUrl] = useState('');
+  const [error, setError] = useState('');
+  const media = clip.media;
+  useEffect(() => {
+    if (media?.kind !== 'upload') return;
+    const controller = new AbortController();
+    fetch(media.url, { cache: 'no-store', signal: controller.signal }).then(async r => {
+      if (r.ok) setPreview((await r.json()).url);
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [media]);
+  if (!media) return null;
+
+  async function loadVideo() {
+    setError('');
+    try {
+      const response = await fetch(media!.url, { cache: 'no-store' });
+      if (!response.ok) throw new Error();
+      setUrl((await response.json()).url);
+    } catch { setError('Не удалось получить ссылку на видео. Откройте клип ещё раз.'); }
+  }
+
+  return <article className="clip-card surface">
+    <div className="clip-preview">
+      {media.preview ? <img src={media.preview} alt="" loading="lazy" /> : preview ? <video src={preview + '#t=0.1'} preload="metadata" playsInline muted aria-hidden="true" /> : <Film aria-hidden="true" />}
+    </div>
+    <strong>{clip.title}</strong>
+    {media.kind === 'link' ? <a className="clip-link" href={media.url} target="_blank" rel="noopener noreferrer">Открыть ссылку ↗</a> :
+      <button className="clip-link" type="button" onClick={() => {
+        retried.current = false; position.current = 0;
+        setUrl(''); setOpen(true); dialog.current?.showModal();
+        if (media.kind === 'upload') void loadVideo();
+      }} aria-label={`Открыть клип: ${clip.title}`}><Play size={14} /> Воспроизвести</button>}
+    <dialog ref={dialog} className="clip-dialog surface" aria-label={clip.title} onClose={() => setOpen(false)} onClick={event => {
+      if (event.target === event.currentTarget) dialog.current?.close();
+    }}>
+      {open && <div>
+        <div className="clip-dialog-heading"><strong>{clip.title}</strong><button className="btn btn-quiet" onClick={() => dialog.current?.close()} aria-label="Закрыть клип"><X size={20} /></button></div>
+        {media.kind === 'embed' ? <iframe title={clip.title} src={media.url} allow="fullscreen; encrypted-media" /> : (url || media.kind === 'video') ? <video
+          ref={video} controls playsInline preload="metadata" src={url || media.url}
+          onLoadedMetadata={() => { if (position.current && video.current) video.current.currentTime = position.current; }}
+          onError={() => {
+            if (media.kind !== 'upload' || retried.current) { setError('Видео не удалось воспроизвести.'); return; }
+            retried.current = true; position.current = video.current?.currentTime ?? 0; void loadVideo();
+          }} /> : !error && <p role="status">Загружаем видео…</p>}
+        {error && <p className="error" role="alert">{error}</p>}
+        {clip.description && <p className="muted">{clip.description}</p>}
+      </div>}
+    </dialog>
+  </article>;
 }

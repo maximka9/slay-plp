@@ -67,6 +67,7 @@ export type ResultRow = {
   nominationTitle?: string;
   title?: string;
   winner?: Participant | null;
+  winners?: Participant[];
   winnerName?: string | null;
   winnerVotes?: number;
   totalVotes?: number;
@@ -146,9 +147,7 @@ export function asVoting(value: any): VotingState {
     submittedBallots: root.submittedBallots ?? root.voters?.length ?? 0,
     results: Array.isArray(root.results) ? root.results.map((result: any) => {
       const candidates = Array.isArray(result.candidates) ? result.candidates.map((candidate: any) => ({ ...asParticipant(candidate), votes: candidate.votes ?? candidate.voteCount ?? 0 })) : [];
-      const max = candidates.length ? Math.max(...candidates.map((candidate: any) => candidate.votes ?? 0)) : 0;
-      const winners = candidates.filter((candidate: any) => (candidate.votes ?? 0) === max);
-      return { ...result, nominationId: result.nominationId ?? result.id, nominationTitle: result.nominationTitle ?? result.title, winner: winners.length === 1 && max > 0 ? winners[0] : null, winnerVotes: winners.length === 1 ? max : 0, totalVotes: candidates.reduce((sum: number, candidate: any) => sum + (candidate.votes ?? 0), 0), candidates };
+      return { ...result, nominationId: result.nominationId ?? result.id, nominationTitle: result.nominationTitle ?? result.title, candidates };
     }) : [],
   };
 }

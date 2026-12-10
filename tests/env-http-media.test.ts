@@ -25,6 +25,7 @@ describe("media URL handling", () => {
   it.each([
     ["https://youtu.be/abc_123", "https://www.youtube-nocookie.com/embed/abc_123"],
     ["https://www.youtube.com/watch?v=abc_123", "https://www.youtube-nocookie.com/embed/abc_123"],
+    ["https://www.youtube.com/shorts/abc_123", "https://www.youtube-nocookie.com/embed/abc_123"],
     ["https://vimeo.com/98765", "https://player.vimeo.com/video/98765"],
   ])("normalizes supported external URL %s", async (raw, expected) => {
     const { safeEmbedUrl } = await import("@/lib/media");
@@ -41,10 +42,12 @@ describe("media URL handling", () => {
 });
 
 describe("same-origin protection", () => {
-  it("allows matching origin and absent origin", async () => {
+  it("allows only the canonical origin", async () => {
     const { assertSameOrigin } = await import("@/lib/http");
     expect(() => assertSameOrigin(new Request("https://app.test/api", { headers: { origin: "https://app.test", host: "app.test" } }))).not.toThrow();
-    expect(() => assertSameOrigin(new Request("https://app.test/api", { headers: { host: "app.test" } }))).not.toThrow();
+    expect(() => assertSameOrigin(new Request("https://app.test/api", { headers: { host: "app.test" } }))).toThrow();
+    expect(() => assertSameOrigin(new Request("https://app.test/api", { headers: { origin: "http://app.test", "x-forwarded-host": "app.test" } }))).toThrow();
+    expect(() => assertSameOrigin(new Request("https://app.test/api", { headers: { origin: "null" } }))).toThrow();
   });
 
   it("rejects a foreign origin", async () => {

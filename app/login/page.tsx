@@ -6,7 +6,7 @@ import { FormEvent, useState } from 'react';
 
 function safeNextPath() {
   const value = new URLSearchParams(window.location.search).get('next');
-  return value?.startsWith('/') && !value.startsWith('//') ? value : '/vote';
+  return value === "/results" ? "/results" : "/vote";
 }
 
 export default function LoginPage() {
@@ -32,6 +32,11 @@ export default function LoginPage() {
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(typeof payload?.error === 'string' ? payload.error : 'Ключ не найден или отозван.');
+      try {
+        const name = 'plp-ballot-draft';
+        const draft = JSON.parse(localStorage.getItem(name) ?? 'null');
+        if (draft && draft.participant !== payload?.participant?.id) localStorage.removeItem(name);
+      } catch { /* Storage is optional. */ }
       window.location.assign(safeNextPath());
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Не удалось войти. Попробуйте ещё раз.');

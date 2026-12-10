@@ -17,7 +17,7 @@ export function serverEnv() {
 
 export function maxClipBytes() {
   const parsed = Number(process.env.MAX_CLIP_SIZE_MB ?? "50");
-  return Math.min(Math.max(Number.isFinite(parsed) ? parsed : 50, 1), 200) * 1024 * 1024;
+  return Math.min(Math.max(Number.isFinite(parsed) ? parsed : 50, 1), 50) * 1024 * 1024;
 }
 
 export function publicEnv() {

@@ -40,16 +40,14 @@ export async function clearParticipantSession() {
 export async function requireParticipant(): Promise<ParticipantSession & { name: string; avatarPath: string | null }> {
   const token = (await cookies()).get(COOKIE)?.value;
   if (!token) throw new HttpError(401, "Требуется вход по ключу");
-  try {
-    const { payload } = await jwtVerify(token, secret());
-    if (!payload.sub || typeof payload.kid !== "string") throw new Error("bad token");
-    const db = createAdminClient();
-    const { data, error } = await db.from("access_keys").select("id,participant_id,status,participants!inner(name,avatar_path,active)")
-      .eq("id", payload.kid).eq("participant_id", payload.sub).eq("status", "active").single();
-    const participant = data?.participants as unknown as { name: string; avatar_path: string | null; active: boolean };
-    if (error || !data || !participant?.active) throw new Error("revoked");
-    return { participantId: payload.sub, keyId: payload.kid, name: participant.name, avatarPath: participant.avatar_path };
-  } catch {
-    throw new HttpError(401, "Сессия недействительна или ключ отозван");
-  }
+  const signingSecret = secret();
+  const verified = await jwtVerify(token, signingSecret, { algorithms: ["HS256"] }).catch(() => null);
+  const payload = verified?.payload;
+  if (!payload?.sub || typeof payload.kid !== "string") throw new HttpError(401, "Сессия недействительна");
+  const { data, error } = await createAdminClient().from("access_keys").select("id,participants!inner(name,avatar_path,active)")
+    .eq("id", payload.kid).eq("participant_id", payload.sub).eq("status", "active").maybeSingle();
+  if (error) throw error;
+  const participant = data?.participants as unknown as { name: string; avatar_path: string | null; active: boolean } | undefined;
+  if (!participant?.active) throw new HttpError(401, "Сессия недействительна или ключ отозван");
+  return { participantId: payload.sub, keyId: payload.kid, name: participant.name, avatarPath: participant.avatar_path };
 }

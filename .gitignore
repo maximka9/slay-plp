@@ -5,3 +5,5 @@ coverage/
 !.env.example
 *.tsbuildinfo
 public/uploads/
+playwright-report/
+test-results/

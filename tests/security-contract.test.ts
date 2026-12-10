@@ -24,6 +24,6 @@ describe("HTTP security contract", () => {
 
   it("does not cache participant ballots or published results", () => {
     expect(read("app/api/ballot/route.ts")).toMatch(/Cache-Control[^\n]+no-store/);
-    expect(read("app/api/results/route.ts")).toMatch(/Cache-Control[^\n]+no-store/);
+    expect(read("app/api/results/route.ts")).toContain("headers: privateHeaders");
   });
 });

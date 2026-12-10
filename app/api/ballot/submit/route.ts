@@ -18,7 +18,8 @@ export async function POST(request: Request) {
     if (error) {
       const code = ["ALREADY_VOTED", "VOTING_NOT_OPEN", "SELF_VOTE_FORBIDDEN", "INVALID_CANDIDATE", "ACCESS_DENIED"].find(v => error.message.includes(v));
       const messages: Record<string, string> = { ALREADY_VOTED: "Вы уже отправили голоса", VOTING_NOT_OPEN: "Голосование сейчас закрыто", SELF_VOTE_FORBIDDEN: "Нельзя голосовать за себя", INVALID_CANDIDATE: "Выбран недопустимый кандидат", ACCESS_DENIED: "Ключ больше не действителен" };
-      throw new HttpError(code === "ALREADY_VOTED" ? 409 : 400, code ? messages[code] : "Не удалось сохранить голоса");
+      if (!code) throw error;
+      throw new HttpError(code === "ACCESS_DENIED" ? 401 : code === "ALREADY_VOTED" || code === "VOTING_NOT_OPEN" ? 409 : 400, messages[code]);
     }
     return NextResponse.json({ ok: true, ballotId: data }, { status: 201 });
   } catch (error) {
