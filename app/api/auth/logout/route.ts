@@ -1,8 +1,9 @@
-import { NextResponse } from "next/server";
-import { assertSameOrigin, jsonError } from "@/lib/http";
-import { clearParticipantSession } from "@/lib/auth/participant";
-
+import { revoke, headerCookie, SESSION } from "@/lib/auth/session";
+import { assertSameOrigin, jsonError, privateHeaders } from "@/lib/http";
 export async function POST(request: Request) {
-  try { assertSameOrigin(request); await clearParticipantSession(); return NextResponse.json({ ok: true }); }
-  catch (error) { return jsonError(error); }
+  try {
+    assertSameOrigin(request);
+    await revoke(request);
+    return Response.json({ ok:true },{ headers:{...privateHeaders,"Set-Cookie":headerCookie(request,SESSION,"",0)} });
+  } catch(error) { return jsonError(error); }
 }

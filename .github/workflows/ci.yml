@@ -1,4 +1,4 @@
-name: Проверки проекта
+name: Cloudflare checks
 on: [push, pull_request]
 permissions:
   contents: read
@@ -18,4 +18,5 @@ jobs:
       - run: npm run build
       - run: npm audit
       - run: npx playwright install --with-deps chromium
-      - run: npx playwright test
+      - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - run: npm run e2e:integration

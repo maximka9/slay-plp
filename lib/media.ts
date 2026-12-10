@@ -1,20 +1,3 @@
-import { createAdminClient } from "@/lib/supabase/admin";
-
-export async function signedStorageUrl(bucket: "avatars" | "clips", path: string | null, expiresIn = 900) {
-  if (!path) return null;
-  const { data, error } = await createAdminClient().storage.from(bucket).createSignedUrl(path, expiresIn);
-  if (error) return null;
-  return data.signedUrl;
-}
-
-export async function signedStorageUrls(bucket: "avatars" | "clips", paths: Array<string | null>, expiresIn = 900) {
-  const unique = [...new Set(paths.filter((path): path is string => Boolean(path)))];
-  if (!unique.length) return new Map<string, string>();
-  const { data, error } = await createAdminClient().storage.from(bucket).createSignedUrls(unique, expiresIn);
-  if (error) return new Map<string, string>();
-  return new Map((data ?? []).flatMap(item => item.path && item.signedUrl ? [[item.path, item.signedUrl] as const] : []));
-}
-
 export function classifyClip(raw: string | null) {
   if (!raw) return null;
   try {
@@ -50,9 +33,9 @@ export async function clipPresentation(raw: string | null) {
     const page = `https://vimeo.com/${embed.pathname.split("/").pop()}${hash ? `/${hash}` : ""}`;
     const endpoint = new URL("https://vimeo.com/api/oembed.json");
     endpoint.searchParams.set("url", page);
-    const response = await fetch(endpoint, { redirect: "error", signal: AbortSignal.timeout(1800), cache: "no-store" });
+    const response = await fetch(endpoint, { redirect: "manual", signal: AbortSignal.timeout(1800), cache: "no-store" });
     if (!response.ok) return clip;
-    const { thumbnail_url } = await response.json();
+    const { thumbnail_url } = await response.json() as {thumbnail_url:string};
     const thumbnail = new URL(thumbnail_url);
     if (thumbnail.protocol === "https:" && thumbnail.hostname === "i.vimeocdn.com") return { ...clip, preview: thumbnail.href };
   } catch { /* Vimeo may restrict thumbnail access. */ }

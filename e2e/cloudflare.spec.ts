@@ -1,0 +1,96 @@
+import { readFileSync } from "node:fs";
+import { test,expect,type Page,type APIRequestContext } from "@playwright/test";
+const origin="http://localhost:3179";
+const ids={alice:"100000000000000002",bob:"100000000000000003"};
+const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRuoAAAAASUVORK5CYII=","base64");
+async function login(page:Page,code:string,next="/vote") {
+  const response=await page.request.get(origin+"/api/auth/discord?next="+next,{maxRedirects:0});
+  expect(response.status()).toBe(303);
+  const authorization=new URL(response.headers()["location"]);
+  expect(authorization.origin).toBe("https://discord.com");
+  expect(authorization.searchParams.get("scope")).toBe("identify");
+  expect(authorization.searchParams.get("code_challenge_method")).toBe("S256");
+  await page.goto(`${origin}/api/auth/discord/callback?code=${code}&state=${authorization.searchParams.get("state")}`);
+}
+function api(context:APIRequestContext) {
+  return async(method:string,path:string,options:Parameters<APIRequestContext["fetch"]>[1]={},status=200)=>{
+    const response=await context.fetch(path,{method,...options,headers:{Origin:origin,...options.headers}});
+    expect(response.status(),method+" "+path).toBe(status);
+    return response.json();
+  };
+}
+test("Cloudflare acceptance with isolated Discord OAuth mock",async({browser})=>{
+  test.skip(process.env.E2E_REAL_WORKER!=="1","Run npm run e2e:integration");
+  test.setTimeout(60_000);
+  const admin=await browser.newContext(),alice=await browser.newContext(),bob=await browser.newContext(),outside=await browser.newContext();
+  try{
+    const panel=await admin.newPage();
+    await login(panel,"admin","/admin");
+    await expect(panel).toHaveURL(origin+"/admin");
+    const a=api(admin.request),v=api(alice.request),v2=api(bob.request);
+    const {participant:p}=await a("POST",origin+"/api/admin/participants",{multipart:{name:"Alice",discordId:ids.alice,avatar:{name:"a.png",mimeType:"image/png",buffer:png}}},201);
+    const {participant:q}=await a("POST",origin+"/api/admin/participants",{multipart:{name:"Bob",discordId:ids.bob}},201);
+    const {participant:c}=await a("POST",origin+"/api/admin/participants",{multipart:{name:"Carol",avatar:{name:"c.png",mimeType:"image/png",buffer:png}}},201);
+    expect((await admin.request.get(origin+p.avatarUrl)).status()).toBe(200);
+    const {nomination:n}=await a("POST",origin+"/api/admin/nominations",{data:{title:"Acceptance",sortOrder:-10}},201);
+    await a("PUT",origin+`/api/admin/nominations/${n.id}/candidates`,{data:{participantIds:[p.id,q.id,c.id]}});
+    await a("PUT",origin+"/api/admin/nominations/slay-king/candidates",{data:{participantIds:[c.id]}});
+    const bytes=readFileSync(process.env.E2E_CLIP_PATH!);
+    await a("PUT",origin+`/api/admin/storage/clip-upload?nominationId=${n.id}`,{headers:{"Content-Type":"video/mp4"},data:Buffer.from("not-a-video-file")},400);
+    const {path}=await a("PUT",origin+`/api/admin/storage/clip-upload?nominationId=${n.id}`,{headers:{"Content-Type":"video/mp4"},data:bytes});
+    const {clip}=await a("POST",origin+"/api/admin/clips",{multipart:{nominationId:n.id,title:"Real MP4",storagePath:path}},201);
+    await a("PATCH",origin+"/api/admin/voting",{data:{action:"open"}});
+    const first=await alice.newPage(),second=await bob.newPage(),denied=await outside.newPage();
+    await Promise.all([login(first,"alice"),login(second,"bob"),login(denied,"outside")]);
+    await expect(denied.getByRole("alert").filter({hasText:"нет доступа"})).toContainText("нет доступа");
+    await expect(first.getByRole("heading",{name:"Acceptance"})).toBeVisible();
+    await expect(second.getByRole("heading",{name:"Acceptance"})).toBeVisible();
+    await v("GET",origin+"/api/admin/dashboard",{},403);
+    const {url}=await v("GET",origin+`/api/clips/${clip.id}`);
+    expect((await outside.request.get(origin+url)).status()).toBe(401);
+    const range=await alice.request.get(origin+url,{headers:{Range:"bytes=0-63"}});
+    expect(range.status()).toBe(206);
+    expect((await range.body()).length).toBe(64);
+    expect((await alice.request.head(origin+url)).headers()["accept-ranges"]).toBe("bytes");
+    expect((await alice.request.get(origin+url,{headers:{Range:"bytes=999999999-"}})).status()).toBe(416);
+    await first.getByRole("button",{name:"Открыть клип: Real MP4"}).click();
+    const player=first.getByRole("dialog").locator("video");
+    await expect.poll(()=>player.evaluate((video:HTMLVideoElement)=>video.readyState)).toBeGreaterThan(0);
+    await player.evaluate((video:HTMLVideoElement)=>{video.currentTime=2;});
+    await expect.poll(()=>player.evaluate((video:HTMLVideoElement)=>video.currentTime)).toBeGreaterThanOrEqual(1.9);
+    await first.keyboard.press("Escape");
+    await first.getByRole("radio",{name:"Carol"}).click();
+    await first.reload();
+    await expect(first.getByRole("radio",{name:"Carol"})).toHaveAttribute("aria-checked","true");
+    const payload={votes:[{nominationId:n.id,candidateId:c.id}]};
+    await v("POST",origin+"/api/ballot/submit",{data:{votes:[{nominationId:n.id,candidateId:p.id}]}},400);
+    await v("POST",origin+"/api/ballot/submit",{data:payload},201);
+    await v("POST",origin+"/api/ballot/submit",{data:payload},409);
+    await v2("POST",origin+"/api/ballot/submit",{data:payload},201);
+    await a("PATCH",origin+`/api/admin/participants/${q.id}`,{data:{active:false}});
+    await v2("GET",origin+"/api/ballot",{},401);
+    await a("PATCH",origin+"/api/admin/voting",{data:{action:"close"}});
+    await v("GET",origin+"/api/results",{},403);
+    const closed=await a("GET",origin+"/api/admin/voting");
+    expect(closed.results[0].winners[0]).toMatchObject({name:"Carol",votes:2,percentage:100});
+    await a("PATCH",origin+"/api/admin/voting",{data:{action:"publish"}});
+    await a("PATCH",origin+`/api/admin/participants/${c.id}`,{multipart:{name:"Carol Updated",avatar:{name:"different.png",mimeType:"image/png",buffer:png}}});
+    const frozen=await v("GET",origin+"/api/results");
+    expect(frozen.results[0].winners[0]).toMatchObject({name:"Carol",avatarUrl:c.avatarUrl});
+    await a("POST",origin+"/api/admin/storage/cleanup");
+    expect((await alice.request.get(origin+c.avatarUrl)).status()).toBe(200);
+    await first.goto("/results");
+    await first.getByRole("button",{name:"Режим церемонии"}).click();
+    await first.getByRole("button",{name:"Объявить результат"}).click();
+    await expect(first.getByText("Carol",{exact:true})).toBeVisible();
+    const report=await a("GET",origin+"/api/admin/export");
+    expect(report.election.submittedBallots).toBe(2);
+    await a("DELETE",origin+`/api/admin/clips/${clip.id}`);
+    await a("POST",origin+"/api/admin/storage/cleanup");
+    expect((await alice.request.get(origin+url)).status()).toBe(404);
+    await a("PATCH",origin+"/api/admin/voting",{data:{action:"reset",confirmation:"СБРОС"}});
+    expect(await a("GET",origin+"/api/admin/voting")).toMatchObject({status:"preparation",submittedBallots:0});
+    await a("POST",origin+"/api/admin/storage/cleanup");
+    expect((await alice.request.get(origin+c.avatarUrl)).status()).toBe(404);
+  }finally{await Promise.all([admin.close(),alice.close(),bob.close(),outside.close()]);}
+});

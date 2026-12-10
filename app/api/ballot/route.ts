@@ -1,39 +1,26 @@
-import { NextResponse } from "next/server";
-import { requireParticipant } from "@/lib/auth/participant";
-import { createAdminClient } from "@/lib/supabase/admin";
-import { jsonError } from "@/lib/http";
-import { clipPresentation, signedStorageUrls } from "@/lib/media";
-
-export const dynamic = "force-dynamic";
-
-type CandidateRow = { participant_id: string; participants: { id: string; name: string; avatar_path: string | null; active: boolean } };
-type ClipRow = { id: string; title: string; description: string; source_type: "upload" | "external"; storage_path: string | null; external_url: string | null; sort_order: number };
-type NominationRow = { id: string; title: string; description: string; icon: string; sort_order: number; nomination_candidates: CandidateRow[]; clips: ClipRow[] };
-
-export async function GET() {
+import { requireParticipant } from "@/lib/auth/session";
+import { avatarUrl,batch,participantView,sql,type Participant } from "@/lib/db";
+import { effectiveStatus,type Settings } from "@/lib/election";
+import { jsonError,privateHeaders } from "@/lib/http";
+import { clipPresentation } from "@/lib/media";
+export async function GET(request:Request) {
   try {
-    const session = await requireParticipant();
-    const db = createAdminClient();
-    const [{ data: settings, error: settingsError }, { data: ballot, error: ballotError }, { data, error }] = await Promise.all([
-      db.from("settings").select("voting_status,voting_ends_at").eq("id", true).single(),
-      db.from("ballots").select("id,submitted_at").eq("participant_id", session.participantId).maybeSingle(),
-      db.from("nominations").select("id,title,description,icon,sort_order,nomination_candidates(participant_id,participants!inner(id,name,avatar_path,active)),clips(id,title,description,source_type,storage_path,external_url,sort_order)")
-        .eq("active", true).order("sort_order").order("sort_order", { referencedTable: "clips" }),
+    const p=await requireParticipant(request);
+    const [state,nominations,candidates,clips]=await batch([
+      sql("SELECT settings.*,EXISTS(SELECT 1 FROM ballots WHERE participant_id=?) voted FROM settings",p.id),
+      sql("SELECT id,title,description,icon FROM nominations WHERE active=1 ORDER BY sort_order,id"),
+      sql("SELECT nc.nomination_id,p.* FROM nomination_candidates nc JOIN participants p ON p.id=nc.participant_id WHERE p.active=1 AND p.id<>? ORDER BY p.display_name",p.id),
+      sql("SELECT * FROM clips ORDER BY sort_order,id"),
     ]);
-    if (settingsError || ballotError || error) throw settingsError ?? ballotError ?? error;
-    const rows = (data ?? []) as unknown as NominationRow[];
-    const avatarUrls = await signedStorageUrls("avatars", [session.avatarPath, ...rows.flatMap(n => n.nomination_candidates.map(c => c.participants.avatar_path))]);
-
-    const nominations = await Promise.all(rows.map(async n => ({
-      id: n.id, title: n.title, description: n.description, icon: n.icon,
-      candidates: n.nomination_candidates.filter(c => c.participants.active && c.participants.id !== session.participantId).map(c => ({ id: c.participants.id, name: c.participants.name, avatarUrl: c.participants.avatar_path ? avatarUrls.get(c.participants.avatar_path) ?? null : null })),
-      clips: await Promise.all(n.clips.map(async c => ({ id: c.id, title: c.title, description: c.description, media: c.source_type === "upload" ? { kind: "upload", url: `/api/clips/${c.id}`, preview: null } : await clipPresentation(c.external_url) }))),
+    const s=state.results[0] as unknown as Settings & {voted:number};
+    const ballot=await Promise.all(nominations.results.map(async n=>({
+      ...n,candidates:(candidates.results as unknown as (Participant & {nomination_id:string})[]).filter(c=>c.nomination_id===n.id)
+        .map(c=>({id:c.id,name:c.display_name,avatarUrl:avatarUrl(c)})),
+      clips:await Promise.all(clips.results.filter(c=>c.nomination_id===n.id).map(async c=>({
+        id:c.id,title:c.title,description:c.description,
+        media:c.object_key?{kind:"upload",url:`/api/clips/${c.id}`,preview:c.thumbnail_object_key?`/api/media?object=${encodeURIComponent(String(c.thumbnail_object_key))}`:null}:await clipPresentation(c.external_url as string|null),
+      }))),
     })));
-    return NextResponse.json({
-      participant: { id: session.participantId, name: session.name, avatarUrl: session.avatarPath ? avatarUrls.get(session.avatarPath) ?? null : null },
-      hasVoted: Boolean(ballot),
-      votingStatus: settings.voting_status === "open" && settings.voting_ends_at && new Date(settings.voting_ends_at).getTime() <= Date.now() ? "closed" : settings.voting_status,
-      nominations,
-    }, { headers: { "Cache-Control": "private, no-store, max-age=0" } });
-  } catch (error) { return jsonError(error); }
+    return Response.json({participant:participantView(p),hasVoted:!!s.voted,votingStatus:effectiveStatus(s),nominations:ballot},{headers:privateHeaders});
+  } catch(error) { return jsonError(error); }
 }

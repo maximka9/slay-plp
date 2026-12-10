@@ -19,7 +19,7 @@ export function ClipPlayer({ clip }: { clip: Clip }) {
     if (media?.kind !== 'upload') return;
     const controller = new AbortController();
     fetch(media.url, { cache: 'no-store', signal: controller.signal }).then(async r => {
-      if (r.ok) setPreview((await r.json()).url);
+      if (r.ok) setPreview((await r.json() as {url:string}).url);
     }).catch(() => undefined);
     return () => controller.abort();
   }, [media]);
@@ -30,7 +30,7 @@ export function ClipPlayer({ clip }: { clip: Clip }) {
     try {
       const response = await fetch(media!.url, { cache: 'no-store' });
       if (!response.ok) throw new Error();
-      setUrl((await response.json()).url);
+      setUrl((await response.json() as {url:string}).url);
     } catch { setError('Не удалось получить ссылку на видео. Откройте клип ещё раз.'); }
   }
 
