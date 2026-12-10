@@ -1,50 +1,40 @@
-import { NextResponse } from "next/server";
-import { randomUUID } from "node:crypto";
-import { requireAdmin } from "@/lib/auth/admin";
-import { createAdminClient } from "@/lib/supabase/admin";
-import { assertSameOrigin, databaseError, HttpError, jsonError } from "@/lib/http";
-import { signedStorageUrl } from "@/lib/media";
-import { reserveUpload, retryStorageCleanup } from "@/lib/storage-cleanup";
-
-const allowedImages = new Set(["image/jpeg", "image/png", "image/webp"]);
-const MAX_AVATAR_BYTES = 4 * 1024 * 1024;
-type Context = { params: Promise<{ id: string }> };
-
-export async function PATCH(request: Request, context: Context) {
+import { requireAdmin } from "@/lib/auth/session";
+import { first,participantView,run,type Participant } from "@/lib/db";
+import { formBool,participantInput,uuid } from "@/lib/admin-input";
+import { assertSameOrigin,HttpError,jsonError,privateHeaders,readJson } from "@/lib/http";
+import { avatar,multipart } from "@/lib/storage";
+type Context={params:Promise<{id:string}>};
+export async function PATCH(request:Request,context:Context) {
   try {
-    assertSameOrigin(request); await requireAdmin(); const { id } = await context.params; const db = createAdminClient();
-    const type = request.headers.get("content-type") ?? ""; let name: string | undefined; let active: boolean | undefined; let avatar: File | null = null;
-    if (type.includes("multipart/form-data")) { const form = await request.formData(); name = form.has("name") ? String(form.get("name")).trim() : undefined; active = form.has("active") ? String(form.get("active")) === "true" : undefined; const item = form.get("avatar"); avatar = item instanceof File && item.size ? item : null; }
-    else { const body = await request.json() as { name?: string; active?: boolean }; name = body.name?.trim(); active = body.active; }
-    if (name !== undefined && (!name || name.length > 80)) throw new HttpError(400, "Некорректное имя");
-    const patch: { name?: string; active?: boolean; avatar_path?: string } = {};
-    if (name !== undefined) patch.name = name; if (active !== undefined) patch.active = active;
-    if (avatar) {
-      if (!allowedImages.has(avatar.type) || avatar.size > MAX_AVATAR_BYTES) throw new HttpError(400, "Разрешены JPG, PNG или WebP до 4 МБ");
-      const uploaded = `${id}/${randomUUID()}.${avatar.type.split("/")[1]}`;
-      await reserveUpload(db, "avatars", uploaded, 15 * 60_000);
-      const result = await db.storage.from("avatars").upload(uploaded, avatar, { contentType: avatar.type });
-      if (result.error) throw result.error;
-      patch.avatar_path = uploaded;
-    }
-    const { data, error } = await db.from("participants").update(patch).eq("id", id).select("id,name,avatar_path,active,created_at").single();
-    if (error) throw databaseError(error);
-    if (avatar) await retryStorageCleanup();
-    return NextResponse.json({ participant: { ...data, avatarUrl: await signedStorageUrl("avatars", data.avatar_path) } });
-  } catch (error) { return jsonError(error); }
+    assertSameOrigin(request);await requireAdmin(request);
+    const id=uuid.parse((await context.params).id);
+    const form=request.headers.get("content-type")?.startsWith("multipart/form-data")?await multipart(request):null;
+    const input=participantInput.partial().parse(form?{
+      name:form.get("name")??undefined,discordId:form.has("discordId")?form.get("discordId")||null:undefined,
+      canVote:formBool(form.get("canVote")),active:formBool(form.get("active")),
+    }:await readJson(request));
+    const key=form?await avatar(form.get("avatar")):null;
+    const p=await first<Participant>(`UPDATE participants SET display_name=coalesce(?,display_name),
+      discord_username=CASE WHEN ?=1 AND ? IS NOT discord_id THEN NULL ELSE discord_username END,
+      discord_display_name=CASE WHEN ?=1 AND ? IS NOT discord_id THEN NULL ELSE discord_display_name END,
+      discord_avatar=CASE WHEN ?=1 AND ? IS NOT discord_id THEN NULL ELSE discord_avatar END,
+      discord_id=CASE WHEN ?=1 THEN ? ELSE discord_id END,can_vote=coalesce(?,can_vote),active=coalesce(?,active),
+      avatar_object_key=coalesce(?,avatar_object_key),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? RETURNING *`,
+      input.name??null,...discordArgs(input.discordId),input.canVote===undefined?null:Number(input.canVote),input.active===undefined?null:Number(input.active),key,id);
+    if(!p)throw new HttpError(404,"Участник не найден");
+    p.has_voted=await first("SELECT 1 FROM ballots WHERE participant_id=?",id)?1:0;
+    return Response.json({participant:participantView(p)},{headers:privateHeaders});
+  } catch(error){return jsonError(error);}
 }
-
-export async function DELETE(request: Request, context: Context) {
+function discordArgs(id:string|null|undefined) {
+  const present=Number(id!==undefined),value=id??null;
+  return [present,value,present,value,present,value,present,value];
+}
+export async function DELETE(request:Request,context:Context) {
   try {
-    assertSameOrigin(request); await requireAdmin(); const { id } = await context.params; const db = createAdminClient();
-    const [{ data: ballot, error: ballotError }, { count: receivedVotes, error: votesError }] = await Promise.all([
-      db.from("ballots").select("id").eq("participant_id", id).maybeSingle(),
-      db.from("votes").select("id", { count: "exact", head: true }).eq("candidate_id", id),
-    ]);
-    if (ballotError || votesError) throw ballotError ?? votesError;
-    if (ballot || receivedVotes) throw new HttpError(409, "Нельзя удалить участника, связанного с голосами. Деактивируйте его.");
-    const result = await db.from("participants").delete().eq("id", id); if (result.error) throw databaseError(result.error);
-    await retryStorageCleanup();
-    return NextResponse.json({ ok: true });
-  } catch (error) { return jsonError(error); }
+    assertSameOrigin(request);await requireAdmin(request);
+    const result=await run("DELETE FROM participants WHERE id=?",uuid.parse((await context.params).id));
+    if(!result.meta.changes)throw new HttpError(404,"Участник не найден");
+    return Response.json({ok:true},{headers:privateHeaders});
+  } catch(error){return jsonError(error);}
 }

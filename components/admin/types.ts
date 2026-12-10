@@ -4,14 +4,17 @@ export type Id = string;
 export type Participant = {
   id: Id;
   name: string;
+  discordUsername?: string | null;
+  discordId?: string | null;
+  discord_id?: string | null;
+  canVote?: boolean;
+  can_vote?: boolean;
   avatarPath?: string | null;
   avatar_url?: string | null;
   avatarUrl?: string | null;
   active?: boolean;
   hasVoted?: boolean;
   createdAt?: string;
-  accessKeyCount?: number;
-  keyCount?: number;
 };
 
 export type Candidate = Participant & { candidateId?: Id };
@@ -27,19 +30,6 @@ export type Nomination = {
   candidateIds?: Id[];
 };
 
-export type AccessKey = {
-  id: Id;
-  participantId?: Id;
-  participant?: Participant | null;
-  participantName?: string;
-  displayHint?: string;
-  status: "active" | "revoked" | string;
-  lastUsedAt?: string | null;
-  used?: boolean;
-  votedAt?: string | null;
-  createdAt?: string;
-  rawKey?: string;
-};
 
 export type Clip = {
   id: Id;
@@ -95,9 +85,11 @@ export function arrayFrom<T = any>(payload: any, keys: string[] = []): T[] {
 export function asParticipant(value: any): Participant {
   return {
     ...value,
+    discordUsername: value?.discordUsername ?? value?.discord_username ?? null,
+    discordId: value?.discordId ?? value?.discord_id ?? null,
+    canVote: value?.canVote ?? value?.can_vote ?? false,
     avatarPath: value?.avatarPath ?? value?.avatar_path ?? null,
     avatarUrl: value?.avatarUrl ?? value?.avatar_url ?? value?.avatar_path ?? null,
-    accessKeyCount: value?.accessKeyCount ?? value?.keyCount ?? value?.access_key_count ?? value?.access_keys?.length,
   };
 }
 
@@ -111,19 +103,6 @@ export function asNomination(value: any): Nomination {
   };
 }
 
-export function asKey(value: any): AccessKey {
-  return {
-    ...value,
-    participantId: value?.participantId ?? value?.participant_id,
-    participantName: value?.participantName ?? value?.participant?.name ?? value?.participants?.name,
-    displayHint: value?.displayHint ?? value?.display_hint,
-    lastUsedAt: value?.lastUsedAt ?? value?.last_used_at ?? null,
-    used: Boolean(value?.used),
-    votedAt: value?.votedAt ?? value?.voted_at ?? null,
-    createdAt: value?.createdAt ?? value?.created_at,
-    rawKey: value?.rawKey ?? value?.key,
-  };
-}
 
 export function asClip(value: any): Clip {
   return {

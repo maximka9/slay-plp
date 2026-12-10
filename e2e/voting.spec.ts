@@ -1,32 +1,10 @@
-import { test, expect } from "@playwright/test";
+﻿import { test, expect } from "@playwright/test";
 
-test("rejects a foreign origin and redirects an anonymous results visitor", async ({ page, request }) => {
-  const response = await request.post("/api/auth/key", { headers: { Origin: "https://example.test" }, data: { key: "TEST-ACCESS-1234" } });
-  expect(response.status()).toBe(403);
+test("anonymous results visitor is sent to Discord login", async ({ page }) => {
+  await page.route("**/api/results", route => route.fulfill({ status: 401, json: { error: "Unauthorized" } }));
   await page.goto("/results");
   await expect(page).toHaveURL(/\/login\?next=\/results$/);
-  await expect(page.getByLabel("Ключ доступа")).toBeVisible();
-});
-
-test("submits a ballot on a dedicated, preconfigured Supabase project", async ({ page }) => {
-  const key = process.env.E2E_PARTICIPANT_KEY;
-  test.skip(!process.env.E2E_BASE_URL || !key || process.env.E2E_ISOLATED !== "1", "Requires an isolated test election with a fresh key and open voting");
-  await page.goto("/login");
-  await page.getByLabel("Ключ доступа").fill(key!);
-  await page.getByRole("button", { name: /Продолжить/ }).click();
-  await expect(page).toHaveURL(/\/vote$/);
-  const choice = page.getByRole("radio").first();
-  await choice.click();
-  await page.reload();
-  await expect(page.getByRole("radio").first()).toHaveAttribute("aria-checked", "true");
-  for (let index = 0; index < 100; index++) {
-    if (await page.getByRole("button", { name: "Подтвердить голос" }).isVisible()) break;
-    await page.getByRole("button", { name: /Следующая|Проверить голос/ }).click();
-  }
-  await page.getByRole("button", { name: "Подтвердить голос" }).click();
-  await expect(page.getByRole("heading", { name: /Ваш голос принят/ })).toBeVisible();
-  await page.reload();
-  await expect(page.getByRole("heading", { name: /Ваш голос принят/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Вход через Discord" })).toBeVisible();
 });
 
 test("hosts a ceremony with an explicit reveal and all tied leaders", async ({ page }) => {

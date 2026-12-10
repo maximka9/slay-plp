@@ -1,29 +1,24 @@
-import { NextResponse } from "next/server";
 import { z } from "zod";
-import { requireParticipant } from "@/lib/auth/participant";
-import { createAdminClient } from "@/lib/supabase/admin";
-import { assertSameOrigin, HttpError, jsonError, readJson } from "@/lib/http";
+import { requireParticipant } from "@/lib/auth/session";
+import { batch,sql } from "@/lib/db";
+import { assertSameOrigin,HttpError,jsonError,privateHeaders,readJson } from "@/lib/http";
 
-const schema = z.object({ votes: z.array(z.object({ nominationId: z.string().uuid(), candidateId: z.string().uuid() })).max(100) });
-
-export async function POST(request: Request) {
+const payload=z.object({votes:z.array(z.object({nominationId:z.string().min(1).max(64),candidateId:z.string().uuid()})).max(100)});
+export async function POST(request:Request) {
   try {
     assertSameOrigin(request);
-    const session = await requireParticipant();
-    const input = schema.parse(await readJson<unknown>(request));
-    if (new Set(input.votes.map(v => v.nominationId)).size !== input.votes.length) throw new HttpError(400, "Номинация указана несколько раз");
-    const { data, error } = await createAdminClient().rpc("submit_ballot", {
-      p_participant_id: session.participantId, p_access_key_id: session.keyId, p_votes: input.votes,
-    });
-    if (error) {
-      const code = ["ALREADY_VOTED", "VOTING_NOT_OPEN", "SELF_VOTE_FORBIDDEN", "INVALID_CANDIDATE", "ACCESS_DENIED"].find(v => error.message.includes(v));
-      const messages: Record<string, string> = { ALREADY_VOTED: "Вы уже отправили голоса", VOTING_NOT_OPEN: "Голосование сейчас закрыто", SELF_VOTE_FORBIDDEN: "Нельзя голосовать за себя", INVALID_CANDIDATE: "Выбран недопустимый кандидат", ACCESS_DENIED: "Ключ больше не действителен" };
-      if (!code) throw error;
-      throw new HttpError(code === "ACCESS_DENIED" ? 401 : code === "ALREADY_VOTED" || code === "VOTING_NOT_OPEN" ? 409 : 400, messages[code]);
-    }
-    return NextResponse.json({ ok: true, ballotId: data }, { status: 201 });
-  } catch (error) {
-    if (error instanceof z.ZodError) return NextResponse.json({ error: "Некорректный бюллетень" }, { status: 400 });
-    return jsonError(error);
-  }
+    const user=await requireParticipant(request);
+    const {votes}=payload.parse(await readJson(request));
+    if(new Set(votes.map(v=>v.nominationId)).size!==votes.length)throw new HttpError(400,"Номинация указана несколько раз");
+    const id=crypto.randomUUID();
+    const [result]=await batch([
+      sql(`INSERT INTO ballots(id,participant_id) SELECT ?,p.id FROM participants p JOIN sessions s ON s.discord_id=p.discord_id
+        WHERE p.id=? AND s.token_hash=? AND s.voting_verified=1 AND s.revoked_at IS NULL AND s.expires_at>unixepoch()`,id,user.id,user.tokenHash),
+      sql(`INSERT INTO votes(id,ballot_id,nomination_id,candidate_id)
+        SELECT lower(hex(randomblob(16))),?,json_extract(value,'$.nominationId'),json_extract(value,'$.candidateId')
+        FROM json_each(?) WHERE EXISTS(SELECT 1 FROM ballots WHERE id=?)`,id,JSON.stringify(votes),id),
+    ]);
+    if(!result.meta.changes)throw new HttpError(403,"Сессия больше не действует");
+    return Response.json({ok:true,ballotId:id},{status:201,headers:privateHeaders});
+  } catch(error) { return jsonError(error); }
 }

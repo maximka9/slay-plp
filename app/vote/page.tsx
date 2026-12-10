@@ -9,7 +9,7 @@ import { Progress } from '@/components/ui/progress';
 
 type Candidate = { id: string; name: string; avatarUrl?: string | null };
 type Nomination = { id: string; title: string; description?: string | null; icon?: string | null; candidates: Candidate[]; clips?: Clip[] };
-type Ballot = { participant?: { id?: string; name?: string; displayName?: string } | null; hasVoted?: boolean; votingStatus?: string; nominations: Nomination[] };
+type Ballot = { participant?: { id?: string; avatarUrl?: string | null; name?: string; displayName?: string } | null; hasVoted?: boolean; votingStatus?: string; nominations: Nomination[] };
 
 const icons = { crown: Crown, sparkles: Sparkles, clapperboard: Clapperboard, flame: Flame, beer: Beer, "gamepad-2": Gamepad2, skull: Skull, "repeat-2": Repeat2, trophy: Trophy };
 const DRAFT = "plp-ballot-draft";
@@ -31,9 +31,9 @@ export default function VotePage() {
   useEffect(() => {
     fetch('/api/ballot', { credentials: 'include' }).then(async (response) => {
       if (response.status === 401) { clearDraft(); window.location.assign('/login'); return null; }
-      const payload = await response.json().catch(() => ({}));
+      const payload = await response.json().catch(() => ({})) as { error?: string };
       if (!response.ok) throw new Error(typeof payload?.error === 'string' ? payload.error : 'Не удалось загрузить бюллетень.');
-      return payload as Ballot;
+      return payload as unknown as Ballot;
     }).then((payload) => {
       if (!payload) return;
       try {
@@ -73,7 +73,7 @@ export default function VotePage() {
     try {
       const votes = Object.entries(selections).map(([nominationId, candidateId]) => ({ nominationId, candidateId }));
       const response = await fetch('/api/ballot/submit', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ votes }) });
-      const payload = await response.json().catch(() => ({}));
+      const payload = await response.json().catch(() => ({})) as { error?: string };
       if (!response.ok) throw new Error(typeof payload?.error === 'string' ? payload.error : 'Голос не принят. Проверьте ответы и попробуйте ещё раз.');
       clearDraft();
       setSubmitted(true);
@@ -95,7 +95,7 @@ export default function VotePage() {
   if (!nominations.length) return <main className="page-pad"><div className="shell"><div className="surface voted-card"><h1 className="display">Бюллетень пуст</h1><p>Сейчас нет доступных номинаций для голосования.</p></div></div></main>;
 
   return <main className="page-pad"><div className="shell">
-    <div className="vote-header"><div><div className="eyebrow">SLAY PLP / ballot</div><h1 className="display">Ваш голос, {participantName}</h1></div><div className="participant-chip"><span className="status-dot" /> приватная сессия <button type="button" onClick={logout} className="btn btn-quiet" aria-label="Выйти" style={{ minHeight: 20, padding: 0, marginLeft: 4 }}><LogOut size={13} /></button></div></div>
+    <div className="vote-header"><div><div className="eyebrow">SLAY PLP / ballot</div><h1 className="display">Ваш голос, {participantName}</h1></div><div className="participant-chip">{ballot?.participant?.avatarUrl && <img className="avatar" style={{width:28,height:28,margin:0}} src={ballot.participant.avatarUrl} alt="" />}<span className="status-dot" /> приватная сессия <button type="button" onClick={logout} className="btn btn-quiet" aria-label="Выйти" style={{ minHeight: 20, padding: 0, marginLeft: 4 }}><LogOut size={13} /></button></div></div>
     <div className="stepper" aria-label="Этап голосования"><div className={`step ${!review ? 'active' : 'done'}`}><span className="step-number">1</span><span>Выбор</span></div><div className="step-connector" /><div className={`step ${review ? 'active' : ''}`}><span className="step-number">2</span><span>Проверка</span></div><div className="step-connector" /><div className="step"><span className="step-number">3</span><span>Готово</span></div></div>
     {!review && nomination && <div className="nomination-layout"><section className="surface nomination-card" aria-labelledby="nomination-title">
       <div className="nomination-top"><div className="nomination-icon" aria-hidden="true"><Icon size={25} /></div><div><div className="eyebrow">Номинация {current + 1} из {nominations.length}</div><h2 id="nomination-title" className="display">{nomination.title}</h2>{nomination.description && <p>{nomination.description}</p>}</div></div>

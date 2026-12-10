@@ -6,7 +6,7 @@ export default defineConfig({
   testDir: "./e2e",
   use: { ...devices["Desktop Edge"], channel: process.env.E2E_BROWSER_CHANNEL, baseURL },
   webServer: process.env.E2E_BASE_URL ? undefined : {
-    command: "node node_modules/next/dist/bin/next start -H localhost -p 3179",
+    command: "npm run preview",
     url: baseURL,
     env: { APP_ORIGIN: baseURL },
     reuseExistingServer: false,

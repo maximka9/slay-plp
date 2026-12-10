@@ -1,25 +1,32 @@
-import { NextResponse } from "next/server";
 import { z } from "zod";
-import { requireAdmin } from "@/lib/auth/admin";
-import { createAdminClient } from "@/lib/supabase/admin";
-import { assertSameOrigin, HttpError, jsonError, readJson, privateHeaders } from "@/lib/http";
+import { requireAdmin } from "@/lib/auth/session";
+import { run } from "@/lib/db";
+import { adminSnapshot } from "@/lib/election";
+import { assertSameOrigin,HttpError,jsonError,privateHeaders,readJson } from "@/lib/http";
+const options=z.object({action:z.enum(["open","close","publish","reset","set_deadline"]),confirmation:z.string().optional(),endsAt:z.iso.datetime().nullable().optional()});
 
-import { electionSnapshot, formatResults, completion } from "@/lib/election";
-
-export const dynamic = "force-dynamic";
-export async function GET() {
-  try {
-    await requireAdmin();
-    const snapshot = await electionSnapshot(false);
-    const { settings, voters, submittedBallots, totalParticipants } = snapshot;
-    return NextResponse.json({
-      settings, voters, submittedBallots, totalBallots: submittedBallots,
-      status: settings.voting_status, endsAt: settings.voting_ends_at, resultsPublishedAt: settings.results_published_at,
-      completionPercent: completion(submittedBallots, totalParticipants), results: formatResults(snapshot.results),
-    }, { headers: privateHeaders });
-  } catch (error) { return jsonError(error); }
+export async function GET(request:Request) {
+  try { await requireAdmin(request);return Response.json(await adminSnapshot(),{headers:privateHeaders}); }
+  catch(error) {return jsonError(error);}
 }
-export async function PATCH(request: Request) {
-  try { assertSameOrigin(request); await requireAdmin(); const input = z.object({ action: z.enum(["open", "close", "publish", "reset", "set_deadline"]), confirmation: z.string().optional(), endsAt: z.string().datetime().nullable().optional() }).parse(await readJson<unknown>(request)); if (input.action === "reset" && input.confirmation !== "СБРОС") throw new HttpError(400, "Введите СБРОС для подтверждения"); const { data, error } = await createAdminClient().rpc("admin_change_voting", { p_action: input.action, p_ends_at: input.endsAt ?? null }); if (error) { const known = ["VOTING_NOT_OPEN", "VOTING_NOT_CLOSED", "VOTING_ALREADY_CLOSED", "RESULTS_ALREADY_PUBLISHED"].find(x => error.message.includes(x)); const message: Record<string,string> = { VOTING_NOT_OPEN: "Голосование не открыто", VOTING_NOT_CLOSED: "Сначала закройте голосование", VOTING_ALREADY_CLOSED: "Для нового голосования выполните сброс", RESULTS_ALREADY_PUBLISHED: "Результаты уже опубликованы" }; if (!known) { console.error("Voting action failed", /^[A-Z0-9]{5}$/.test(error.code) ? error.code : "UNKNOWN"); throw error; } throw new HttpError(409, message[known]); } return NextResponse.json({ ok: true, status: data }); }
-  catch (error) { return jsonError(error); }
+export async function PATCH(request:Request) {
+  try {
+    assertSameOrigin(request);
+    await requireAdmin(request);
+    const {action,confirmation,endsAt}=options.parse(await readJson(request));
+    if(action==="reset"&&confirmation!=="СБРОС")throw new HttpError(400,"Введите СБРОС для подтверждения");
+    const transitions={open:["preparation","open"],close:["open","closed"],publish:["closed","published"],reset:[null,"preparation"]} as const;
+    if(action==="set_deadline") {
+      const result=await run("UPDATE settings SET voting_ends_at=? WHERE voting_status<>'published'",endsAt??null);
+      if(!result.meta.changes)throw new HttpError(409,"Результаты уже опубликованы");
+      return Response.json({ok:true},{headers:privateHeaders});
+    }
+    const [from,status]=transitions[action];
+    const result=await run(`UPDATE settings SET voting_status=?,
+      voting_ends_at=CASE WHEN ?='preparation' THEN NULL WHEN ?='open' THEN coalesce(?,voting_ends_at) ELSE voting_ends_at END,
+      results_published_at=CASE WHEN ?='published' THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END
+      WHERE id=1 AND (? IS NULL OR voting_status=?)`,status,status,status,endsAt??null,status,from,from);
+    if(!result.meta.changes)throw new HttpError(409,"Переход недоступен в текущем состоянии");
+    return Response.json({ok:true,status},{headers:privateHeaders});
+  } catch(error){return jsonError(error);}
 }
