@@ -87,7 +87,10 @@ export function asParticipant(value: any): Participant {
     ...value,
     discordUsername: value?.discordUsername ?? value?.discord_username ?? null,
     discordId: value?.discordId ?? value?.discord_id ?? null,
-    canVote: value?.canVote ?? value?.can_vote ?? false,
+    active: Boolean(value?.active),
+    canVote: Boolean(value?.canVote ?? value?.can_vote),
+    hasVoted: Boolean(value?.hasVoted ?? value?.has_voted),
+    createdAt: value?.createdAt ?? value?.created_at,
     avatarPath: value?.avatarPath ?? value?.avatar_path ?? null,
     avatarUrl: value?.avatarUrl ?? value?.avatar_url ?? value?.avatar_path ?? null,
   };

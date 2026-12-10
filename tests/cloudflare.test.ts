@@ -28,10 +28,16 @@ async function attempt(next="/vote") {
   const response=await begin(request("/api/auth/discord?next="+next));
   const oauth=new URL(response.headers.get("location")!);
   expect(oauth.hostname).toBe("discord.com");
-  return {state:oauth.searchParams.get("state")!,binding:cookieValue(response,"plp_oauth")};
+  return {state:oauth.searchParams.get("state")!,scope:oauth.searchParams.get("scope"),binding:cookieValue(response,"plp_oauth")};
 }
-const provider=(id:string,status=200)=>vi.fn(async (url:URL|string|Request)=>status!==200?
-  Response.json({},{status}):Response.json(String(url).endsWith("/token")?{access_token:"test"}:{id,username:"disc",global_name:null,avatar:null})) as unknown as typeof fetch;
+const provider=(id:string,status=200,member?:Response)=>vi.fn(async (url:URL|string|Request)=>{
+  if(String(url).endsWith("/member")) {
+    if(!member) throw new Error("Unexpected Discord membership request");
+    return member;
+  }
+  if(status!==200) return Response.json({},{status});
+  return Response.json(String(url).endsWith("/token")?{access_token:"test"}:{id,username:"disc",global_name:null,avatar:null});
+});
 
 it("consumes OAuth state once, binds it to the browser and rejects expiry, cancellation and Discord errors",async()=>{
   const {callback}=await import("@/lib/auth/discord");
@@ -60,6 +66,51 @@ it("consumes OAuth state once, binds it to the browser and rejects expiry, cance
   expect(success.headers.get("location")).toBe(app+"/admin");
   const {requireAdmin}=await import("@/lib/auth/session");
   expect((await requireAdmin(request("/api/admin/dashboard",cookieValue(success,"plp_session")))).discordId).toBe(adminId);
+});
+
+it("requires Discord membership and the configured role even for administrators who vote",async()=>{
+  const {callback}=await import("@/lib/auth/discord");
+  const {requireAdmin}=await import("@/lib/auth/session");
+  const {POST}=await import("@/app/api/ballot/submit/route");
+  const guild="100000000000000100",role="100000000000000101";
+  const participantId="33333333-3333-4333-8333-333333333333";
+  const memberUrl="https://discord.com/api/v10/users/@me/guilds/"+guild+"/member";
+  const login=async(next:string,fetcher:ReturnType<typeof provider>)=>{
+    const {state,scope,binding}=await attempt(next);
+    expect(scope).toBe("identify guilds.members.read");
+    return callback(request("/api/auth/discord/callback?state="+state+"&code=ok",binding),fetcher);
+  };
+  const submit=(session:Response)=>POST(request("/api/ballot/submit",cookieValue(session,"plp_session"),{
+    method:"POST",body:JSON.stringify({votes:[{nominationId:"slay-king",candidateId:candidate}]}),
+  }));
+  Object.assign(binding.env,{DISCORD_GUILD_ID:guild,DISCORD_REQUIRED_ROLE_ID:role});
+  try {
+    await run("INSERT INTO participants(id,discord_id,display_name) VALUES(?,?,?)",participantId,adminId,"Admin voter");
+    await run("UPDATE settings SET voting_status='open'");
+    for (const membership of [Response.json({},{status:404}),Response.json({roles:[]})]) {
+      const fetcher=provider(adminId,200,membership);
+      const denied=await login("/vote",fetcher);
+      expect(fetcher.mock.calls.map(([url])=>String(url))).toContain(memberUrl);
+      expect(denied.headers.get("location")).toContain("error=membership");
+      expect(cookieValue(denied,"plp_session")).toBe("");
+    }
+    const fetcher=provider(adminId);
+    const adminSession=await login("/admin",fetcher);
+    expect(adminSession.headers.get("location")).toBe(app+"/admin");
+    expect(fetcher.mock.calls.map(([url])=>String(url))).not.toContain(memberUrl);
+    expect((await requireAdmin(request("/api/admin/dashboard",cookieValue(adminSession,"plp_session")))).discordId).toBe(adminId);
+    expect((await submit(adminSession)).status).toBe(403);
+    expect(await db.prepare("SELECT count(*) n FROM ballots").first("n")).toBe(0);
+
+    const verified=await login("/vote",provider(adminId,200,Response.json({roles:[role]})));
+    expect(verified.headers.get("location")).toBe(app+"/vote");
+    expect((await submit(verified)).status).toBe(201);
+  } finally {
+    delete binding.env.DISCORD_GUILD_ID;
+    delete binding.env.DISCORD_REQUIRED_ROLE_ID;
+    await run("UPDATE settings SET voting_status='preparation'");
+    await run("DELETE FROM participants WHERE id=?",participantId);
+  }
 });
 
 it("rolls back invalid ballots, serializes duplicate submissions and preserves publication",async()=>{

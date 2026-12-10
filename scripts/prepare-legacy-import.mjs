@@ -2,8 +2,9 @@ import { readFileSync, writeFileSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-const [source, files, output, mappingPath] = process.argv.slice(2);
-if (!source || !files) throw new Error("Usage: node scripts/prepare-legacy-import.mjs backup.json media-directory [new-import.sql] [discord-map.json]");
+const [source, files, outputArg, mappingPath] = process.argv.slice(2);
+if (!source || !files) throw new Error("Usage: node scripts/prepare-legacy-import.mjs backup.json media-directory [new-import.sql|-] [discord-map.json]");
+const output=outputArg==="-"?undefined:outputArg;
 const data=JSON.parse(readFileSync(source,"utf8"));
 const mapping=mappingPath?JSON.parse(readFileSync(mappingPath,"utf8")):{};
 const schema=readFileSync(new URL("../d1/migrations/0001_election.sql",import.meta.url),"utf8");
@@ -21,11 +22,15 @@ function media(bucket,path){
 const tables=["participants","nominations","candidates","clips","ballots","votes"];
 for(const key of tables)if(!Array.isArray(data[key]))throw new Error("Missing export: "+key);
 if(!["preparation","open","closed","published"].includes(data.settings?.voting_status))throw new Error("Invalid voting status");
+const open=data.settings.voting_status==="open";
+const historical=new Set([...data.ballots.map(ballot=>ballot.participant_id),...data.votes.map(vote=>vote.candidate_id)]);
+const unmappedFrozenParticipants=[];
 const usedIds=new Set();
 for(const p of data.participants) {
   const discord=mapping[p.id]??null;
   if(discord!==null && (typeof discord!=="string"||!/^\d{17,20}$/.test(discord)||usedIds.has(discord)))throw new Error("Invalid or conflicting Discord ID mapping");
   if(discord)usedIds.add(discord);
+  else if(open || historical.has(p.id))unmappedFrozenParticipants.push(p.id);
   add("participants","id,display_name,discord_id,avatar_object_key,active,can_vote,created_at,updated_at",[p.id,p.name,discord,media("avatars",p.avatar_path),+p.active,1,p.created_at,p.updated_at]);
 }
 for(const n of data.nominations)add("nominations","id,title,description,icon,sort_order,active,created_at,updated_at",[n.id,n.title,n.description,n.icon,n.sort_order,+n.active,n.created_at,n.updated_at]);
@@ -62,4 +67,4 @@ const total=db.prepare("SELECT sum(total_votes) n FROM election_results").get().
 if(total!==data.votes.length)throw new Error("Aggregated totals do not match votes");
 if(data.published && data.published.reduce((sum,r)=>sum+r.totalVotes,0)!==total)throw new Error("Frozen totals do not match votes");
 if(output) writeFileSync(output,statements.join("\n"),{flag:"wx",mode:0o600});
-console.log(JSON.stringify({counts,objects:objects.size,totalVotes:total,mode:output?"SQL generated; no remote writes":"dry-run"},null,2));
+console.log(JSON.stringify({counts,objects:objects.size,totalVotes:total,unmappedFrozenParticipants,mode:output?"SQL generated; no remote writes":"dry-run"},null,2));
